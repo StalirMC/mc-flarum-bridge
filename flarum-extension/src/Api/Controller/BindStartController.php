@@ -52,6 +52,16 @@ class BindStartController extends AbstractBridgeController
         // Invalidate any previous unused code for this player.
         McBindCode::where('player_uuid', $uuid)->whereNull('used_at')->delete();
 
+        // Opportunistically prune expired codes at most once an hour so the
+        // table does not grow without bound.
+        if ($this->cache->add('mc-bridge:prune:bind_codes', 1, 3600)) {
+            try {
+                McBindCode::where('expires_at', '<', Carbon::now()->subDay())->delete();
+            } catch (\Throwable) {
+                // Pruning is best-effort and must not fail /bind.
+            }
+        }
+
         $code = McBindCode::generateCode();
 
         $record = new McBindCode();

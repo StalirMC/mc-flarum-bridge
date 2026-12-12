@@ -66,36 +66,38 @@ class LinkController extends AbstractBridgeController
             return $this->fail('link_code_malformed', 422);
         }
 
-        /** @var McBindCode|null $record */
-        $record = McBindCode::where('code', $code)->first();
+        $result = $this->db->transaction(function () use ($code, $actor): array {
+            /** @var McBindCode|null $record */
+            $record = McBindCode::where('code', $code)->lockForUpdate()->first();
 
-        if (! $record) {
-            return $this->fail('link_code_unknown', 404);
-        }
+            if (! $record) {
+                return ['error' => 'link_code_unknown', 'status' => 404];
+            }
 
-        if ($record->used_at !== null) {
-            return $this->fail('link_code_used', 409);
-        }
+            if ($record->used_at !== null) {
+                return ['error' => 'link_code_used', 'status' => 409];
+            }
 
-        if ($record->expires_at === null || $record->expires_at->isPast()) {
-            return $this->fail('link_code_expired', 410);
-        }
+            if ($record->expires_at === null || $record->expires_at->isPast()) {
+                return ['error' => 'link_code_expired', 'status' => 410];
+            }
 
-        $existingForUser = McBinding::where('user_id', $actor->id)->first();
+            $existingForUser = McBinding::where('user_id', $actor->id)->lockForUpdate()->first();
 
-        if ($existingForUser && $existingForUser->player_uuid !== $record->player_uuid) {
-            return $this->fail('link_user_already_bound', 409, [
-                'player' => (string) $existingForUser->player_name,
-            ]);
-        }
+            if ($existingForUser && $existingForUser->player_uuid !== $record->player_uuid) {
+                return [
+                    'error' => 'link_user_already_bound',
+                    'status' => 409,
+                    'replace' => ['player' => (string) $existingForUser->player_name],
+                ];
+            }
 
-        $existingForPlayer = McBinding::where('player_uuid', $record->player_uuid)->first();
+            $existingForPlayer = McBinding::where('player_uuid', $record->player_uuid)->lockForUpdate()->first();
 
-        if ($existingForPlayer && (int) $existingForPlayer->user_id !== (int) $actor->id) {
-            return $this->fail('link_player_already_bound', 409);
-        }
+            if ($existingForPlayer && (int) $existingForPlayer->user_id !== (int) $actor->id) {
+                return ['error' => 'link_player_already_bound', 'status' => 409];
+            }
 
-        $binding = $this->db->transaction(function () use ($record, $actor) {
             $record->used_at = Carbon::now();
             $record->user_id = $actor->id;
             $record->save();
@@ -109,18 +111,24 @@ class LinkController extends AbstractBridgeController
             // Queue an instant feedback message for the player.
             $feedback = new McOutboxMessage();
             $feedback->server_key = $record->server_key;
-            $feedback->type = 'bind_success';
-            $feedback->title = '账号绑定成功';
-            $feedback->body = '你的 Minecraft 账号已绑定到论坛账号 ' . $actor->username;
+            $feedback->type = McOutboxMessage::TYPE_BIND_SUCCESS;
+            $feedback->title = $this->messages->get('outbox.bind_success_title');
+            $feedback->body = $this->messages->get('outbox.bind_success_body', [
+                'username' => (string) $actor->username,
+            ]);
             $feedback->target_uuid = $record->player_uuid;
             $feedback->save();
 
-            return $binding;
+            return ['binding' => $binding];
         });
+
+        if (isset($result['error'])) {
+            return $this->fail($result['error'], $result['status'], $result['replace'] ?? []);
+        }
 
         return $this->json([
             'ok' => true,
-            'binding' => $binding->toApiPayload(),
+            'binding' => $result['binding']->toApiPayload(),
         ], 201);
     }
 
@@ -138,9 +146,9 @@ class LinkController extends AbstractBridgeController
         // Queue an instant feedback message for the player.
         $feedback = new McOutboxMessage();
         $feedback->server_key = null; // deliver to all servers
-        $feedback->type = 'bind_unlinked';
-        $feedback->title = '账号已解除绑定';
-        $feedback->body = '你的 Minecraft 账号已与论坛账号解除绑定';
+        $feedback->type = McOutboxMessage::TYPE_BIND_UNLINKED;
+        $feedback->title = $this->messages->get('outbox.bind_unlinked_title');
+        $feedback->body = $this->messages->get('outbox.bind_unlinked_body');
         $feedback->target_uuid = $playerUuid;
         $feedback->save();
 

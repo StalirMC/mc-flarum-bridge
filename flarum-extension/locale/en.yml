@@ -202,3 +202,8 @@ stalirmc-mc-bridge:
     success_unbound: "The link has been removed."
     not_logged_in: "Please log in to the forum first."
     back: "Back to the forum"
+  outbox:
+    bind_success_title: "Account linked"
+    bind_success_body: "Your Minecraft account is now linked to forum account {username}."
+    bind_unlinked_title: "Account unlinked"
+    bind_unlinked_body: "Your Minecraft account has been unlinked from the forum."

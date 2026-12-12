@@ -5,13 +5,14 @@ namespace Stalir\McBridge\Api\Controller;
 use Carbon\Carbon;
 use Flarum\Http\RequestUtil;
 use Flarum\Settings\SettingsRepositoryInterface;
-use Illuminate\Contracts\Cache\Repository as CacheRepository;
+use Illuminate\Cache\Repository as CacheRepository;
 use Illuminate\Database\ConnectionInterface;
 use Laminas\Diactoros\Response\HtmlResponse;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Stalir\McBridge\Model\McBindCode;
 use Stalir\McBridge\Model\McBinding;
+use Stalir\McBridge\Model\McOutboxMessage;
 use Stalir\McBridge\Service\BridgeMessages;
 
 /**
@@ -66,7 +67,16 @@ class LinkPageController extends AbstractBridgeController
             $binding = McBinding::where('user_id', $actor->id)->first();
 
             if ($binding) {
+                $playerUuid = $binding->player_uuid;
                 $binding->delete();
+
+                $feedback = new McOutboxMessage();
+                $feedback->server_key = null; // deliver to all servers
+                $feedback->type = McOutboxMessage::TYPE_BIND_UNLINKED;
+                $feedback->title = $this->messages->get('outbox.bind_unlinked_title');
+                $feedback->body = $this->messages->get('outbox.bind_unlinked_body');
+                $feedback->target_uuid = $playerUuid;
+                $feedback->save();
             }
 
             $state['success'] = $this->messages->get('page.success_unbound');
@@ -88,40 +98,32 @@ class LinkPageController extends AbstractBridgeController
             return $this->render($request, $actor, $state);
         }
 
-        /** @var McBindCode|null $record */
-        $record = McBindCode::where('code', $code)->first();
+        $error = $this->db->transaction(function () use ($code, $actor): ?string {
+            /** @var McBindCode|null $record */
+            $record = McBindCode::where('code', $code)->lockForUpdate()->first();
 
-        if (! $record || $record->used_at !== null) {
-            $state['error'] = $this->messages->get('api.error.link_code_unknown');
+            if (! $record || $record->used_at !== null) {
+                return $this->messages->get('api.error.link_code_unknown');
+            }
 
-            return $this->render($request, $actor, $state);
-        }
+            if ($record->expires_at === null || $record->expires_at->isPast()) {
+                return $this->messages->get('api.error.link_code_expired');
+            }
 
-        if ($record->expires_at === null || $record->expires_at->isPast()) {
-            $state['error'] = $this->messages->get('api.error.link_code_expired');
+            $existingForUser = McBinding::where('user_id', $actor->id)->lockForUpdate()->first();
 
-            return $this->render($request, $actor, $state);
-        }
+            if ($existingForUser && $existingForUser->player_uuid !== $record->player_uuid) {
+                return $this->messages->get('api.error.link_user_already_bound', [
+                    'player' => (string) $existingForUser->player_name,
+                ]);
+            }
 
-        $existingForUser = McBinding::where('user_id', $actor->id)->first();
+            $existingForPlayer = McBinding::where('player_uuid', $record->player_uuid)->lockForUpdate()->first();
 
-        if ($existingForUser && $existingForUser->player_uuid !== $record->player_uuid) {
-            $state['error'] = $this->messages->get('api.error.link_user_already_bound', [
-                'name' => (string) $existingForUser->player_name,
-            ]);
+            if ($existingForPlayer && (int) $existingForPlayer->user_id !== (int) $actor->id) {
+                return $this->messages->get('api.error.link_player_already_bound');
+            }
 
-            return $this->render($request, $actor, $state);
-        }
-
-        $existingForPlayer = McBinding::where('player_uuid', $record->player_uuid)->first();
-
-        if ($existingForPlayer && (int) $existingForPlayer->user_id !== (int) $actor->id) {
-            $state['error'] = $this->messages->get('api.error.link_player_already_bound');
-
-            return $this->render($request, $actor, $state);
-        }
-
-        $this->db->transaction(function () use ($record, $actor) {
             $record->used_at = Carbon::now();
             $record->user_id = $actor->id;
             $record->save();
@@ -131,7 +133,25 @@ class LinkPageController extends AbstractBridgeController
             $binding->player_name = $record->player_name;
             $binding->server_key = $record->server_key;
             $binding->save();
+
+            $feedback = new McOutboxMessage();
+            $feedback->server_key = $record->server_key;
+            $feedback->type = McOutboxMessage::TYPE_BIND_SUCCESS;
+            $feedback->title = $this->messages->get('outbox.bind_success_title');
+            $feedback->body = $this->messages->get('outbox.bind_success_body', [
+                'username' => (string) $actor->username,
+            ]);
+            $feedback->target_uuid = $record->player_uuid;
+            $feedback->save();
+
+            return null;
         });
+
+        if ($error !== null) {
+            $state['error'] = $error;
+
+            return $this->render($request, $actor, $state);
+        }
 
         $state['success'] = $this->messages->get('page.success_bound');
 

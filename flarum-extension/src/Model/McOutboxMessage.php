@@ -50,6 +50,7 @@ class McOutboxMessage extends AbstractModel
     public const TYPE_BROADCAST = 'broadcast';
     public const TYPE_COMMAND = 'command';
     public const TYPE_BIND_SUCCESS = 'bind_success';
+    public const TYPE_BIND_UNLINKED = 'bind_unlinked';
 
     public function toApiPayload(): array
     {

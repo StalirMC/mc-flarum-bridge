@@ -51,6 +51,10 @@ class AnnouncementsController extends AbstractBridgeController
 
         $messages = $this->claim($serverKey, $limit, $peek);
 
+        if (! $peek) {
+            $this->pruneDelivered();
+        }
+
         return $this->json([
             'ok' => true,
             'server_key' => $serverKey,
@@ -94,5 +98,31 @@ class AnnouncementsController extends AbstractBridgeController
 
             return $messages;
         });
+    }
+
+    /**
+     * Opportunistically drop old delivered rows at most once an hour so the
+     * outbox table does not grow without bound.
+     */
+    private function pruneDelivered(): void
+    {
+        if (! $this->cache->add('mc-bridge:prune:outbox', 1, 3600)) {
+            return;
+        }
+
+        $retentionDays = (int) $this->settings->get('mc-bridge.max_announcement_age_days', '30');
+
+        if ($retentionDays <= 0) {
+            $retentionDays = 30;
+        }
+
+        try {
+            McOutboxMessage::query()
+                ->whereNotNull('delivered_at')
+                ->where('delivered_at', '<', Carbon::now()->subDays($retentionDays))
+                ->delete();
+        } catch (\Throwable) {
+            // Pruning is best-effort and must not fail outbox polling.
+        }
     }
 }

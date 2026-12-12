@@ -8,6 +8,7 @@ import com.google.gson.JsonPrimitive;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -58,6 +59,7 @@ public final class BridgeCore {
 
     private final AtomicLong receivedMessages = new AtomicLong();
     private final AtomicLong outboxFailures = new AtomicLong();
+    private final AtomicBoolean outboxPolling = new AtomicBoolean(false);
 
     /**
      * Recent public chat, for the transcript a report carries.
@@ -155,11 +157,17 @@ public final class BridgeCore {
      * Pull pending forum messages and hand each one to the main thread / global
      * region, where broadcasting is safe.
      *
-     * Messages are only marked as delivered on the forum when they are returned
-     * without {@code peek}, so a crash mid-handling can at worst duplicate a
-     * broadcast rather than lose it.
+     * Messages are marked as delivered on the forum as soon as they are claimed
+     * without {@code peek}, so a crash after the response is received can drop a
+     * message rather than duplicate it.
      */
     public void pollOutbox() {
+        // Prevent overlapping polls when a slow forum request exceeds the poll
+        // interval (Paper/Folia async repeating tasks can otherwise pile up).
+        if (!outboxPolling.compareAndSet(false, true)) {
+            return;
+        }
+
         // Nothing may escape this method. It runs as a repeating task, and on
         // NeoForge that is a ScheduledExecutorService: one uncaught exception
         // cancels every future run silently, and announcements simply stop.
@@ -167,6 +175,8 @@ public final class BridgeCore {
             pollOutboxOnce();
         } catch (Throwable throwable) {
             platform.log().error(logText("log.outbox-handle-failed"), throwable);
+        } finally {
+            outboxPolling.set(false);
         }
     }
 
@@ -199,16 +209,19 @@ public final class BridgeCore {
                 ? response.getAsJsonArray("messages")
                 : new JsonArray();
 
+        int batchIndex = 0;
+
         for (JsonElement element : messages) {
             if (!element.isJsonObject()) {
                 continue;
             }
 
             JsonObject message = element.getAsJsonObject();
+            boolean logRelay = ++batchIndex <= OUTBOX_BATCH_LOG_LIMIT;
 
             platform.runSync(() -> {
                 try {
-                    handleOutboxMessage(message);
+                    handleOutboxMessage(message, logRelay);
                 } catch (Throwable throwable) {
                     platform.log().error(logText("log.outbox-handle-failed"), throwable);
                 }
@@ -219,6 +232,10 @@ public final class BridgeCore {
 
     /** Handle one message pulled from the forum. */
     public void handleOutboxMessage(JsonObject message) {
+        handleOutboxMessage(message, true);
+    }
+
+    private void handleOutboxMessage(JsonObject message, boolean logRelay) {
         receivedMessages.incrementAndGet();
 
         String type = optString(message, "type", "announcement");
@@ -265,7 +282,7 @@ public final class BridgeCore {
 
         deliverAnnouncement(headline, second, url);
 
-        if (receivedMessages.get() <= OUTBOX_BATCH_LOG_LIMIT) {
+        if (logRelay) {
             platform.log().info(logText("log.relayed", "type", type, "title", title));
         }
     }

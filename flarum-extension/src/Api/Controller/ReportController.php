@@ -97,13 +97,19 @@ class ReportController extends AbstractBridgeController
             : 'mc-bridge:report:' . hash('sha256', $reportUid);
 
         if ($seenKey !== null) {
-            $seen = $this->cache->get($seenKey);
+            // Atomically claim the idempotency key before inserting the row: a
+            // concurrent retry arriving while the first request is still writing
+            // must not file a second report.
+            if (! $this->cache->add($seenKey, [
+                'report_id' => null,
+                'discussion_id' => null,
+            ], self::IDEMPOTENCY_SECONDS)) {
+                $seen = $this->cache->get($seenKey);
 
-            if (is_array($seen)) {
                 return $this->json([
                     'ok' => true,
-                    'report_id' => $seen['report_id'] ?? null,
-                    'discussion_id' => $seen['discussion_id'] ?? null,
+                    'report_id' => is_array($seen) ? ($seen['report_id'] ?? null) : null,
+                    'discussion_id' => is_array($seen) ? ($seen['discussion_id'] ?? null) : null,
                     'duplicate' => true,
                 ]);
             }
@@ -120,12 +126,21 @@ class ReportController extends AbstractBridgeController
         // here as well as on the client, so a modified client cannot fill the
         // column with something else entirely.
         $report->context = $this->optionalText($body, 'context', self::MAX_CONTEXT_LENGTH);
-        $report->save();
+
+        try {
+            $report->save();
+        } catch (\Throwable $e) {
+            if ($seenKey !== null) {
+                $this->cache->forget($seenKey);
+            }
+
+            throw $e;
+        }
 
         if ($seenKey !== null) {
-            // Claimed before the slow half: a retry that arrives while the
-            // discussion is still being created must not file a second report.
-            $this->cache->add($seenKey, [
+            // Record the report_id before the slower discussion creation so any
+            // retry that arrives in the meantime gets the real id back.
+            $this->cache->put($seenKey, [
                 'report_id' => $report->id,
                 'discussion_id' => null,
             ], self::IDEMPOTENCY_SECONDS);
