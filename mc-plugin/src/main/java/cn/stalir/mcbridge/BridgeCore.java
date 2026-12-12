@@ -160,6 +160,17 @@ public final class BridgeCore {
      * broadcast rather than lose it.
      */
     public void pollOutbox() {
+        // Nothing may escape this method. It runs as a repeating task, and on
+        // NeoForge that is a ScheduledExecutorService: one uncaught exception
+        // cancels every future run silently, and announcements simply stop.
+        try {
+            pollOutboxOnce();
+        } catch (Throwable throwable) {
+            platform.log().error(logText("log.outbox-handle-failed"), throwable);
+        }
+    }
+
+    private void pollOutboxOnce() {
         BridgeConfig current = this.config;
 
         if (current == null || !current.isUsable()) {

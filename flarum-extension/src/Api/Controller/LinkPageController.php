@@ -205,6 +205,9 @@ class LinkPageController extends AbstractBridgeController
         $intro = $e($this->messages->get('page.intro'));
         $notBound = $e($this->messages->get('page.not_bound'));
         $back = $e($this->messages->get('page.back'));
+        // Escaped up front: heredoc simple interpolation cannot call a closure,
+        // so writing $e(...) inline would stringify the Closure and throw.
+        $backUrl = $e($forumUrl);
 
         return <<<HTML
 <!doctype html>
@@ -245,7 +248,7 @@ label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
   <p class="intro">$intro</p>
   $alerts
   $body
-  <p class="back"><a href="$e($forumUrl)">&larr; $back</a></p>
+  <p class="back"><a href="$backUrl">&larr; $back</a></p>
 </div>
 </body>
 </html>

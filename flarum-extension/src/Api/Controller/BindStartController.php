@@ -71,17 +71,4 @@ class BindStartController extends AbstractBridgeController
             'link_url' => '/settings',
         ], 201);
     }
-
-    private function sanitizeUuid(mixed $uuid): ?string
-    {
-        if (! is_string($uuid)) {
-            return null;
-        }
-
-        $uuid = strtolower(trim($uuid));
-
-        return preg_match('/^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/', $uuid)
-            ? $uuid
-            : null;
-    }
 }
